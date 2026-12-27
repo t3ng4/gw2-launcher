@@ -1,5 +1,8 @@
+import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +65,54 @@ class ExtrasTest(unittest.TestCase):
         path = extras.create_shortcut("x", group='50% "raid"', folder=self.root)
         line = next(l for l in path.read_text().splitlines() if l.startswith("Exec="))
         self.assertTrue(line.endswith('"--group" "50%% \\\\"raid\\\\""'), line)
+
+
+class CleanupTest(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.account = core.new_account("alt", temp.name)
+        patch = mock.patch.object(core, "LOG_DIR", Path(temp.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def start(self, script):
+        env = dict(os.environ, STEAM_COMPAT_DATA_PATH=self.account["prefix"])
+        process = subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        process.stdout.readline()
+        return process
+
+    def test_leftovers_are_closed_only_after_the_game_was_gone_for_a_while(self):
+        polite = self.start("import time; print(flush=True); time.sleep(60)")
+        stubborn = self.start("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                              "print(flush=True); time.sleep(60)")
+        cleanup = extras.Cleanup()
+        self.assertFalse(cleanup.check(self.account, False, 0))
+        cleanup.check(self.account, True, 100)
+        self.assertFalse(cleanup.check(self.account, False, 110))
+        self.assertIsNone(polite.poll())
+
+        self.assertTrue(cleanup.check(self.account, False, 116))
+        self.assertEqual(polite.wait(timeout=5), -15)
+        time.sleep(0.2)
+        self.assertIsNone(stubborn.poll())
+        cleanup.check(self.account, False, 127)
+        self.assertEqual(stubborn.wait(timeout=5), -9)
+        notes = (core.LOG_DIR / "stop.log").read_text().splitlines()
+        self.assertEqual(len(notes), 2)
+        self.assertIn("(forced)", notes[1])
+
+    def test_a_new_start_is_left_alone(self):
+        cleanup = extras.Cleanup()
+        cleanup.check(self.account, True, 100)
+        cleanup.forget(self.account)
+        process = self.start("import time; print(flush=True); time.sleep(60)")
+        self.assertFalse(cleanup.check(self.account, False, 200))
+        self.assertIsNone(process.poll())
 
 
 if __name__ == "__main__":

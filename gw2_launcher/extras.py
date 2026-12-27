@@ -38,6 +38,41 @@ def mark_played(account):
     _played_file().write_text(json.dumps(data, indent=2) + "\n")
 
 
+class Cleanup:
+
+    GRACE = 15
+    KILL_AFTER = 10
+
+    def __init__(self):
+        self.seen = {}
+        self.asked = {}
+
+    def forget(self, account):
+        self.seen.pop(core.account_id(account), None)
+        self.asked.pop(core.account_id(account), None)
+
+    def check(self, account, game_open, now):
+        key = core.account_id(account)
+        if game_open:
+            self.seen[key] = now
+            self.asked.pop(key, None)
+            return False
+        if key not in self.seen:
+            return False
+        if not core.prefix_pids(account["prefix"]):
+            self.forget(account)
+            return False
+        if now - self.seen[key] < self.GRACE:
+            return False
+        if key not in self.asked:
+            core.stop(account)
+            self.asked[key] = now
+        elif now - self.asked[key] >= self.KILL_AFTER:
+            core.stop(account, force=True)
+            self.forget(account)
+        return True
+
+
 def save_group(config, name, accounts):
     name = name.strip()
     if not name:

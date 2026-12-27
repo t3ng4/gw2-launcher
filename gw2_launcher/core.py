@@ -5,6 +5,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 APP_ID = "1284210"
@@ -428,10 +429,25 @@ def prefix_pids(prefix):
     return [pid for pid, _, other in _processes() if _same_path(prefix, other)]
 
 
-def stop(account):
-    for pid in prefix_pids(account["prefix"]):
+def _note_stop(account, found, force):
+    names = sorted({argv[0].replace("\\", "/").rsplit("/", 1)[-1] for _, argv in found if argv})
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_DIR / "stop.log", "a") as log:
+            log.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {account['name']}"
+                      f"{' (forced)' if force else ''}: {', '.join(names)}\n")
+    except OSError:
+        pass
+
+
+def stop(account, force=False):
+    found = [(pid, argv) for pid, argv, prefix in _processes()
+             if _same_path(account["prefix"], prefix)]
+    if found:
+        _note_stop(account, found, force)
+    for pid, _ in found:
         try:
-            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
         except OSError:
             pass
 

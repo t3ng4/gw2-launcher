@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
@@ -180,6 +181,7 @@ class Window(QMainWindow):
         self.started = {}
         self.updater = None
         self.quitting = False
+        self.cleanup = extras.Cleanup()
         self.tray = None
         self.queue = []
 
@@ -248,11 +250,21 @@ class Window(QMainWindow):
         options.addSpacing(16)
         options.addWidget(QLabel("Delay between accounts"))
         options.addWidget(self.delay)
-        options.addSpacing(16)
-        options.addWidget(self.tray_box)
         options.addStretch()
-        options.addWidget(QLabel(f"v{__version__}"))
         layout.addLayout(options)
+
+        switches = QHBoxLayout()
+        self.cleanup_box = QCheckBox("Close leftover programs after the game")
+        self.cleanup_box.setToolTip("Ends tools still running for an account 15 seconds "
+                                    "after its game has closed")
+        self.cleanup_box.setChecked(config.get("cleanup", True))
+        self.cleanup_box.toggled.connect(lambda on: self.guard(lambda: self.set_cleanup(on)))
+        switches.addWidget(self.cleanup_box)
+        switches.addSpacing(16)
+        switches.addWidget(self.tray_box)
+        switches.addStretch()
+        switches.addWidget(QLabel(f"v{__version__}"))
+        layout.addLayout(switches)
         layout.addWidget(self.status)
         self.setCentralWidget(body)
 
@@ -388,6 +400,10 @@ class Window(QMainWindow):
             self.list.topLevelItem(row).setText(2, state)
             if state == "running":
                 extras.mark_played(account)
+            patching = row == 0 and self.is_updating()
+            if (self.cleanup_box.isChecked() and not patching
+                    and self.cleanup.check(account, game_open, time.monotonic())):
+                self.list.topLevelItem(row).setText(2, "closing leftovers")
             self.list.topLevelItem(row).setText(3, "\u2713" if extras.played_today(account) else "\u2013")
         self.check_update()
 
@@ -421,6 +437,11 @@ class Window(QMainWindow):
 
     def open_selected_log(self):
         self.open_log(self.single())
+
+    def set_cleanup(self, on):
+        self.config["cleanup"] = on
+        self.cleanup = extras.Cleanup()
+        core.save_config(self.config)
 
     def set_delay(self, seconds):
         self.config["stagger_seconds"] = seconds
@@ -591,6 +612,7 @@ class Window(QMainWindow):
             return
         account = self.queue.pop(0)
         try:
+            self.cleanup.forget(account)
             self.started[account["name"]] = Start(core.launch(self.config, account, self.share))
         except (core.LauncherError, OSError, ValueError) as error:
             self.queue = []
@@ -611,6 +633,7 @@ class Window(QMainWindow):
             "Log in with this account's e-mail and password and tick 'remember account name' "
             "and 'remember password'. Then close the game.\n\n"
             "The login is stored by the game in this account's prefix, the launcher never sees it.")
+        self.cleanup.forget(account)
         self.started[account["name"]] = Start(core.launch(self.config, account, autologin=False))
         account["autologin"] = True
         core.save_config(self.config)

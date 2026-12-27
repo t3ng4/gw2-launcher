@@ -14,6 +14,7 @@ the Proton build installed by Steam, without the Steam client running.
 - shows which accounts were not started since the daily reset, and starts those
 - account groups, desktop shortcuts and a tray icon
 - low graphics profile for extra clients
+- closes tools that are left running after the game, so an account does not stay open
 - **Update game** button, adjustable delay between accounts, message and log if a start fails
 
 ## Requirements
@@ -92,6 +93,10 @@ From a terminal:
 - After a Proton update or changes to the main prefix, use **Refresh prefix** on the other
   accounts if they misbehave. The login stays.
 - **Stop** ends everything in that account's prefix, including tools started with the game.
+- **Close leftover programs after the game** does the same by itself, 15 seconds after the game
+  has closed. It works while the launcher is open or in the tray, and can be switched off.
+  A game process that hangs still counts as running, use **Stop** for that.
+  What was still alive at each stop is noted in `stop.log` next to the launch logs.
 - Several clients at once are allowed by ArenaNet with restrictions, see
   <https://wiki.guildwars2.com/wiki/Multiboxing>. Use at your own risk.
 

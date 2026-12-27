@@ -24,7 +24,7 @@ class CoreTest(unittest.TestCase):
             "steam_dir": "/steam", "game_dir": "/lib/steamapps/common/Guild Wars 2",
             "proton_dir": "/steam/Proton - Experimental", "runtime_dir": "/steam/Runtime",
             "libraries": ["/lib"], "prefix_root": str(self.root / "prefixes"),
-            "launch_options": 'XMODIFIERS="" "/w/wrapper" %command% -provider Portal -dx11',
+            "launch_options": 'MANGOHUD=1 "/w/wrapper" %command% -provider Portal -dx11',
             "stagger_seconds": 0, "accounts": [core.new_account("Main", str(main))],
         }
         patch = mock.patch.object(core, "save_config")
@@ -34,7 +34,7 @@ class CoreTest(unittest.TestCase):
     def test_command_matches_steam_expansion(self):
         line = core.build_command(self.config, self.config["accounts"][0], share_archive=True)
         words = shlex.split(line)
-        self.assertEqual(words[:3], ["XMODIFIERS=", "/w/wrapper", "/steam/Runtime/_v2-entry-point"])
+        self.assertEqual(words[:3], ["MANGOHUD=1", "/w/wrapper", "/steam/Runtime/_v2-entry-point"])
         self.assertIn("/lib/steamapps/common/Guild Wars 2/Gw2-64.exe", words)
         self.assertEqual(words[-5:], ["-provider", "Portal", "-dx11", "-autologin", "-shareArchive"])
 
