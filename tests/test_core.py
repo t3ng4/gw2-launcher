@@ -103,6 +103,20 @@ class CoreTest(unittest.TestCase):
         for name, folder in names.items():
             self.assertEqual(core._valve_folder(name), folder)
 
+    def test_update_runs_the_patcher_without_wrappers(self):
+        with mock.patch.object(core, "running_prefixes", return_value=set()), \
+                mock.patch.object(core, "launch") as launch:
+            core.update_game(self.config)
+        patcher = launch.call_args.args[1]
+        line = core.build_command(self.config, patcher)
+        self.assertNotIn("/w/wrapper", line)
+        self.assertEqual(shlex.split(line)[-1], "-image")
+        self.assertEqual(self.config["accounts"][0]["extra_args"], "")
+
+        with mock.patch.object(core, "running_prefixes", return_value={"/x"}):
+            with self.assertRaises(core.LauncherError):
+                core.update_game(self.config)
+
     def test_rename_and_reorder(self):
         first = core.add_account(self.config, "First")
         second = core.add_account(self.config, "Second")

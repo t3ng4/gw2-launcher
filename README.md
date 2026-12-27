@@ -10,6 +10,8 @@ the Proton build installed by Steam, without the Steam client running.
 - run several clients at the same time
 - keeps your Steam launch options (`mangohud`, `gamemoderun`, wrappers, ...)
 - own launch options and game arguments per account
+- picture or class badge and a color mark per account
+- **Update game** button, adjustable delay between accounts, message and log if a start fails
 
 ## Requirements
 
@@ -47,7 +49,9 @@ The first entry, "Main", is the existing Steam installation.
 4. From then on: select the accounts (Ctrl/Shift click) and press **Play**.
 
 **Edit account** (or right click) changes the name, automatic login, extra game arguments and
-own launch options. Right click also moves accounts up and down.
+own launch options, picture and color. Right click also sets color and class badge (for all
+selected accounts) and moves accounts up and down. Own pictures are copied to
+`~/.config/gw2-launcher/pictures/`.
 
 From a terminal:
 
@@ -68,8 +72,8 @@ From a terminal:
 
 ## Good to know
 
-- After a game patch, start **one** account alone first. With more than one client the launcher
-  adds `-shareArchive`, and such a client cannot patch.
+- After a game patch, use **Update game** first. With more than one client the launcher adds
+  `-shareArchive`, and such a client cannot patch.
 - Proton updates still arrive through the Steam client, open it now and then.
 - After a Proton update or changes to the main prefix, use **Refresh prefix** on the other
   accounts if they misbehave. The login stays.

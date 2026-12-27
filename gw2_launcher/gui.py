@@ -1,15 +1,16 @@
 import os
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
+from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
+    QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import core
+from . import __version__, core, marks
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 PICTURES = [
@@ -81,6 +82,15 @@ def apply_dark_theme(app):
     app.setPalette(palette)
 
 
+class Start:
+
+    def __init__(self, process):
+        self.process = process
+        self.seen = False
+        self.stopped = False
+        self.failed = False
+
+
 class AccountDialog(QDialog):
 
     def __init__(self, parent, config, account):
@@ -99,6 +109,37 @@ class AccountDialog(QDialog):
         self.options.setPlaceholderText(config["launch_options"])
 
         form.addRow("Name", self.name)
+
+        self.icon = QComboBox()
+        self.icon.setIconSize(QSize(20, 20))
+        self.icon.addItem("No picture", "")
+        for name in marks.CLASSES:
+            self.icon.addItem(QIcon(marks.badge(name)), name, marks.CLASS_PREFIX + name)
+        current = account.get("icon", "")
+        if current and not current.startswith(marks.CLASS_PREFIX):
+            self.icon.addItem(QIcon(marks.picture(current)), "Own picture", current)
+        self.icon.setCurrentIndex(max(self.icon.findData(current), 0))
+        choose = QPushButton("Choose picture...", autoDefault=False)
+        choose.clicked.connect(self.choose_picture)
+        row = QHBoxLayout()
+        row.addWidget(self.icon, 1)
+        row.addWidget(choose)
+        form.addRow("Picture", row)
+
+        self.color = QComboBox()
+        self.color.addItem("No color", "")
+        for name, value in marks.COLORS.items():
+            self.color.addItem(marks.swatch(value), name, value)
+        current = account.get("color", "")
+        if current and self.color.findData(current) < 0:
+            self.color.addItem(marks.swatch(current), "Own color", current)
+        self.color.setCurrentIndex(max(self.color.findData(current), 0))
+        custom = QPushButton("Other color...", autoDefault=False)
+        custom.clicked.connect(self.choose_color)
+        row = QHBoxLayout()
+        row.addWidget(self.color, 1)
+        row.addWidget(custom)
+        form.addRow("Color", row)
         form.addRow("Login", self.autologin)
         form.addRow("Extra game arguments", self.extra)
         form.addRow("Own launch options", self.options)
@@ -112,6 +153,19 @@ class AccountDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+    def choose_picture(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose picture", "", "Pictures (*.png *.jpg *.jpeg *.webp *.svg *.bmp *.gif)")
+        if path:
+            self.icon.addItem(QIcon(marks.picture(path)), Path(path).name, path)
+            self.icon.setCurrentIndex(self.icon.count() - 1)
+
+    def choose_color(self):
+        color = QColorDialog.getColor(parent=self)
+        if color.isValid():
+            self.color.addItem(marks.swatch(color.name()), "Own color", color.name())
+            self.color.setCurrentIndex(self.color.count() - 1)
+
     def apply(self):
         self.account["autologin"] = self.autologin.isChecked()
         self.account["extra_args"] = self.extra.text().strip()
@@ -123,14 +177,16 @@ class Window(QMainWindow):
         super().__init__()
         self.config = config
         self.started = {}
+        self.updater = None
         self.queue = []
 
         self.setWindowTitle("Linux GW2 Launcher by tenga")
-        self.resize(720, 420)
+        self.resize(*config.get("window", (720, 420)))
 
         self.list = AccountList()
         self.list.setHeaderLabels(["Account", "Login", "State"])
         self.list.setRootIsDecorated(False)
+        self.list.setIconSize(QSize(marks.SIZE + 11, marks.SIZE))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.setColumnWidth(0, 300)
         self.list.setColumnWidth(1, 160)
@@ -149,10 +205,28 @@ class Window(QMainWindow):
         layout.addLayout(self._buttons([
             ("Add account", self.add), ("Edit account", self.edit),
             ("Refresh prefix", self.refresh_prefix), ("Remove", self.remove)]))
+
+        options = QHBoxLayout()
+        update = QPushButton("Update game")
+        update.setToolTip("Download a game patch without logging in")
+        update.clicked.connect(lambda _: self.guard(self.update_game))
+        self.delay = QSpinBox()
+        self.delay.setRange(0, 300)
+        self.delay.setSuffix(" s")
+        self.delay.setValue(config.get("stagger_seconds", 20))
+        self.delay.valueChanged.connect(lambda value: self.guard(lambda: self.set_delay(value)))
+        options.addWidget(update)
+        options.addSpacing(16)
+        options.addWidget(QLabel("Delay between accounts"))
+        options.addWidget(self.delay)
+        options.addStretch()
+        options.addWidget(QLabel(f"v{__version__}"))
+        layout.addLayout(options)
         layout.addWidget(self.status)
         self.setCentralWidget(body)
 
         self.fill()
+        self.restore_selection()
         self.timer = QTimer(self, interval=3000)
         self.timer.timeout.connect(self.update_state)
         self.timer.start()
@@ -187,13 +261,40 @@ class Window(QMainWindow):
                 menu.addSeparator()
                 continue
             menu.addAction(text).triggered.connect(lambda _, a=action: self.guard(a))
+        menu.addSeparator()
+        colors = menu.addMenu("Color")
+        for name, value in (("No color", ""), *marks.COLORS.items()):
+            colors.addAction(marks.swatch(value), name).triggered.connect(
+                lambda _, v=value: self.guard(lambda: self.mark(marks.set_color, v)))
+        classes = menu.addMenu("Class badge")
+        for name, value in (("No picture", ""), *((n, marks.CLASS_PREFIX + n) for n in marks.CLASSES)):
+            entry = classes.addAction(name)
+            if value:
+                entry.setIcon(QIcon(marks.badge(name)))
+            entry.triggered.connect(
+                lambda _, v=value: self.guard(lambda: self.mark(marks.set_picture, v)))
+        menu.addAction("Open log").triggered.connect(lambda _: self.guard(self.open_selected_log))
         menu.exec(self.list.viewport().mapToGlobal(position))
+
+    def mark(self, setter, value):
+        accounts = self.selected()
+        for account in accounts:
+            setter(self.config, account, value)
+        self.fill(accounts[0])
+        for account in accounts:
+            self.list.topLevelItem(self.config["accounts"].index(account)).setSelected(True)
 
     def fill(self, select=None):
         self.list.clear()
         for account in self.config["accounts"]:
             item = QTreeWidgetItem([account["name"],
                                     "automatic" if account["autologin"] else "manual", ""])
+            item.setIcon(0, marks.row_icon(account, self.devicePixelRatioF()))
+            if account.get("color"):
+                tint = QColor(account["color"])
+                tint.setAlpha(38)
+                for column in range(3):
+                    item.setBackground(column, tint)
             self.list.addTopLevelItem(item)
         if self.list.topLevelItemCount():
             row = self.config["accounts"].index(select) if select else 0
@@ -213,34 +314,105 @@ class Window(QMainWindow):
         return accounts[0]
 
     def is_starting(self, account):
-        process = self.started.get(account["name"])
-        return process is not None and process.poll() is None
+        start = self.started.get(account["name"])
+        return start is not None and start.process.poll() is None
+
+    def is_updating(self):
+        return self.updater is not None and self.updater.process.poll() is None
 
     def update_state(self):
         running = core.running_prefixes()
         for row, account in enumerate(self.config["accounts"]):
-            if os.path.realpath(account["prefix"]) in running:
+            start = self.started.get(account["name"])
+            game_open = os.path.realpath(account["prefix"]) in running
+            if start and game_open:
+                start.seen, start.failed = True, False
+            elif (start and not start.seen and not start.stopped and not start.failed
+                    and start.process.poll() is not None):
+                start.failed = True
+                self.report_failure(account["name"], account, start.process.returncode)
+
+            if game_open and not (row == 0 and self.is_updating()):
                 state = "running"
+            elif row == 0 and self.is_updating():
+                state = "updating the game"
             elif account in self.queue:
                 state = "waiting"
             elif self.is_starting(account):
                 state = "starting / closing"
+            elif start and start.failed:
+                state = "failed to start"
             else:
                 state = ""
             self.list.topLevelItem(row).setText(2, state)
+        self.check_update()
+
+    def check_update(self):
+        if self.updater is None or self.updater.process.poll() is None:
+            return
+        start, self.updater = self.updater, None
+        if start.stopped:
+            self.status.setText("Game update stopped.")
+        elif start.process.returncode == 0:
+            self.status.setText("Game update finished.")
+        else:
+            self.status.setText("Game update failed.")
+            self.report_failure("the game update", {"name": "game update"},
+                                start.process.returncode)
+
+    def report_failure(self, what, account, code):
+        box = QMessageBox(QMessageBox.Icon.Warning, "Linux GW2 Launcher by tenga",
+                          f"The start of {what} failed (exit code {code}).", parent=self)
+        log = box.addButton("Open log", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        log.clicked.connect(lambda _: self.open_log(account))
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+
+    def open_log(self, account):
+        path = core.log_path(account)
+        if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.information(self, "Linux GW2 Launcher by tenga", f"Log file: {path}")
+
+    def open_selected_log(self):
+        self.open_log(self.single())
+
+    def set_delay(self, seconds):
+        self.config["stagger_seconds"] = seconds
+        core.save_config(self.config)
+
+    def restore_selection(self):
+        names = self.config.get("selected", [])
+        rows = [r for r, a in enumerate(self.config["accounts"]) if a["name"] in names]
+        if rows:
+            self.list.clearSelection()
+            for row in rows:
+                self.list.topLevelItem(row).setSelected(True)
+
+    def closeEvent(self, event):
+        self.config["window"] = [self.width(), self.height()]
+        self.config["selected"] = [self.config["accounts"][self.list.indexOfTopLevelItem(i)]["name"]
+                                   for i in self.list.selectedItems()]
+        try:
+            core.save_config(self.config)
+        except OSError:
+            pass
+        super().closeEvent(event)
 
 
     def play(self):
         if self.queue:
             raise core.LauncherError("a group launch is still in progress")
+        if self.is_updating():
+            raise core.LauncherError("wait until the game update is finished")
         accounts = [a for a in self.selected() if not core.prefix_pids(a["prefix"])]
         if not accounts:
             raise core.LauncherError("the selected accounts are running already")
         self.share = len(accounts) + len(core.running_prefixes()) > 1
         self.queue = accounts
         if self.share:
-            self.status.setText("Multi-client start (-shareArchive). After a game update, "
-                                "start one account on its own first so it can patch.")
+            self.status.setText("Multi-client start (-shareArchive). After a game patch, "
+                                "use 'Update game' first.")
         self.next_in_queue()
 
     def next_in_queue(self):
@@ -248,7 +420,7 @@ class Window(QMainWindow):
             return
         account = self.queue.pop(0)
         try:
-            self.started[account["name"]] = core.launch(self.config, account, self.share)
+            self.started[account["name"]] = Start(core.launch(self.config, account, self.share))
         except (core.LauncherError, OSError, ValueError) as error:
             self.queue = []
             QMessageBox.warning(self, "Linux GW2 Launcher by tenga", str(error))
@@ -260,13 +432,15 @@ class Window(QMainWindow):
         account = self.single()
         if core.running_prefixes():
             raise core.LauncherError("close all game clients before setting up a login")
+        if self.queue or self.is_updating():
+            raise core.LauncherError("wait until the current start or update is finished")
         QMessageBox.information(
             self, "Set up login",
             f"The game starts now for '{account['name']}'.\n\n"
             "Log in with this account's e-mail and password and tick 'remember account name' "
             "and 'remember password'. Then close the game.\n\n"
             "The login is stored by the game in this account's prefix, the launcher never sees it.")
-        self.started[account["name"]] = core.launch(self.config, account, autologin=False)
+        self.started[account["name"]] = Start(core.launch(self.config, account, autologin=False))
         account["autologin"] = True
         core.save_config(self.config)
         self.fill()
@@ -278,7 +452,18 @@ class Window(QMainWindow):
                 == QMessageBox.StandardButton.Yes:
             self.queue = []
             for account in accounts:
+                if account["name"] in self.started:
+                    self.started[account["name"]].stopped = True
+                if self.updater and account is core.main_account(self.config):
+                    self.updater.stopped = True
                 core.stop(account)
+
+    def update_game(self):
+        if self.queue or self.is_updating() or any(map(self.is_starting, self.config["accounts"])):
+            raise core.LauncherError("wait until all accounts are closed")
+        self.updater = Start(core.update_game(self.config))
+        self.status.setText("Updating the game. The patcher closes by itself when it is done.")
+        self.update_state()
 
     def add(self):
         name, ok = QInputDialog.getText(self, "Add account", "Name of the account:")
@@ -302,6 +487,8 @@ class Window(QMainWindow):
                 self.started[account["name"]] = self.started.pop(old)
             dialog.apply()
             core.save_config(self.config)
+            marks.set_color(self.config, account, dialog.color.currentData())
+            marks.set_picture(self.config, account, dialog.icon.currentData())
             self.fill(account)
 
     def move_selected(self, step):
@@ -325,6 +512,7 @@ class Window(QMainWindow):
                 f"Remove '{account['name']}' and delete its prefix including the saved login?\n"
                 f"{account['prefix']}") == QMessageBox.StandardButton.Yes:
             core.remove_account(self.config, account, delete_files=True)
+            marks.discard_picture(account.get("icon", ""))
             self.fill()
 
 

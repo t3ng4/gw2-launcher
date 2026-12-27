@@ -425,6 +425,18 @@ def stop(account):
             pass
 
 
+def log_path(account):
+    return LOG_DIR / f"{_slug(account['name'])}.log"
+
+
+def update_game(config):
+    if running_prefixes():
+        raise LauncherError("close all game clients before updating")
+    patcher = dict(main_account(config), name="game update", launch_options="%command%",
+                   extra_args="-image", autologin=False)
+    return launch(config, patcher)
+
+
 def launch(config, account, share_archive=False, autologin=None):
     if prefix_pids(account["prefix"]):
         raise LauncherError(f"'{account['name']}' is already running")
@@ -433,7 +445,7 @@ def launch(config, account, share_archive=False, autologin=None):
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     line = build_command(config, account, share_archive, autologin)
-    with open(LOG_DIR / f"{_slug(account['name'])}.log", "w") as log:
+    with open(log_path(account), "w") as log:
         log.write(f"$ {line}\n")
         log.flush()
         return subprocess.Popen(["/bin/sh", "-c", line], env=build_env(config, account),
