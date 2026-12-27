@@ -11,6 +11,9 @@ the Proton build installed by Steam, without the Steam client running.
 - keeps your Steam launch options (`mangohud`, `gamemoderun`, wrappers, ...)
 - own launch options and game arguments per account
 - picture or class badge and a color mark per account
+- shows which accounts were not started since the daily reset, and starts those
+- account groups, desktop shortcuts and a tray icon
+- low graphics profile for extra clients
 - **Update game** button, adjustable delay between accounts, message and log if a start fails
 
 ## Requirements
@@ -56,8 +59,19 @@ selected accounts) and moves accounts up and down. Own pictures are copied to
 From a terminal:
 
     gw2-launcher Main Alt             # start accounts directly
+    gw2-launcher --group dailies      # start a saved group
     gw2-launcher --list
     gw2-launcher --dry-run Main Alt   # only print the commands
+
+## Groups, dailies, graphics
+
+- **Save selection** stores the selected accounts as a group, **Play group** starts them.
+- The **Today** column marks accounts started since 00:00 UTC. It knows about starts by the
+  launcher and games it saw while open, it cannot tell whether a reward was collected.
+- Right click, **Graphics**: a low quality profile with 30 FPS, the main account's settings, or
+  the settings from before. Only while that account's game is closed.
+- Right click, **Create desktop shortcut**, or **Group shortcut**: starts without the window.
+- **Stay in tray** keeps the launcher running when the window is closed.
 
 ## How it works
 

@@ -11,6 +11,7 @@ shortcut="$desktop/gw2-launcher.desktop"
 
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$link" "$entry" "$icon" "$shortcut"
+    rm -f "$desktop"/gw2-launcher-account-*.desktop "$desktop"/gw2-launcher-group-*.desktop
     echo "removed. settings (~/.config/gw2-launcher) and account prefixes were not touched"
     exit 0
 fi

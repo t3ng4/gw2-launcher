@@ -214,9 +214,16 @@ def save_config(config):
     temp.replace(CONFIG_FILE)
 
 
+def account_id(account):
+    return Path(account["prefix"]).name
+
+
 def find_account(config, name):
     for account in config["accounts"]:
         if account["name"].lower() == name.lower():
+            return account
+    for account in config["accounts"]:
+        if account_id(account) == name:
             return account
     raise LauncherError(f"there is no account called '{name}'")
 
@@ -309,6 +316,8 @@ def rename_account(config, account, name):
         raise LauncherError("the account needs a name")
     if any(a is not account and a["name"].lower() == name.lower() for a in config["accounts"]):
         raise LauncherError(f"'{name}' exists already")
+    for members in config.get("groups", {}).values():
+        members[:] = [name if m == account["name"] else m for m in members]
     account["name"] = name
     save_config(config)
 
@@ -330,6 +339,8 @@ def remove_account(config, account, delete_files=False):
         _require_stopped(account["prefix"], account["name"])
         shutil.rmtree(account["prefix"], ignore_errors=True)
     config["accounts"].remove(account)
+    for members in config.get("groups", {}).values():
+        members[:] = [m for m in members if m != account["name"]]
     save_config(config)
 
 

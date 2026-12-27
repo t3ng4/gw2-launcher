@@ -2,15 +2,16 @@ import os
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt, QTimer, QUrl
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPalette, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDialogButtonBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView,    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QSpinBox, QSystemTrayIcon, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import __version__, core, marks
+from . import __version__, core, extras, marks
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 PICTURES = [
@@ -178,18 +179,23 @@ class Window(QMainWindow):
         self.config = config
         self.started = {}
         self.updater = None
+        self.quitting = False
+        self.tray = None
         self.queue = []
 
         self.setWindowTitle("Linux GW2 Launcher by tenga")
         self.resize(*config.get("window", (720, 420)))
 
         self.list = AccountList()
-        self.list.setHeaderLabels(["Account", "Login", "State"])
+        self.list.setHeaderLabels(["Account", "Login", "State", "Today"])
         self.list.setRootIsDecorated(False)
         self.list.setIconSize(QSize(marks.SIZE + 11, marks.SIZE))
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list.setColumnWidth(0, 300)
-        self.list.setColumnWidth(1, 160)
+        header = self.list.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((1, 110), (2, 160), (3, 60)):
+            self.list.setColumnWidth(column, width)
         self.list.itemDoubleClicked.connect(lambda *_: self.guard(self.play))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.context_menu)
@@ -206,6 +212,20 @@ class Window(QMainWindow):
             ("Add account", self.add), ("Edit account", self.edit),
             ("Refresh prefix", self.refresh_prefix), ("Remove", self.remove)]))
 
+        group_row = QHBoxLayout()
+        self.groups = QComboBox()
+        self.groups.setMinimumWidth(180)
+        self.groups.activated.connect(lambda _: self.guard(self.select_group))
+        group_row.addWidget(QLabel("Group"))
+        group_row.addWidget(self.groups, 1)
+        for text, action in (("Play group", self.play_group), ("Save selection", self.save_group),
+                             ("Delete group", self.delete_group),
+                             ("Group shortcut", self.group_shortcut)):
+            button = QPushButton(text)
+            button.clicked.connect(lambda _, a=action: self.guard(a))
+            group_row.addWidget(button)
+        layout.addLayout(group_row)
+
         options = QHBoxLayout()
         update = QPushButton("Update game")
         update.setToolTip("Download a game patch without logging in")
@@ -215,10 +235,21 @@ class Window(QMainWindow):
         self.delay.setSuffix(" s")
         self.delay.setValue(config.get("stagger_seconds", 20))
         self.delay.valueChanged.connect(lambda value: self.guard(lambda: self.set_delay(value)))
+        missing = QPushButton("Start missing today")
+        missing.setToolTip("Start every account not started since the daily reset (00:00 UTC)")
+        missing.clicked.connect(lambda _: self.guard(self.play_missing))
+        self.tray_box = QCheckBox("Stay in tray")
+        self.tray_box.setToolTip("Closing the window keeps the launcher in the system tray")
+        self.tray_box.setEnabled(QSystemTrayIcon.isSystemTrayAvailable())
+        self.tray_box.setChecked(self.tray_box.isEnabled() and config.get("tray", False))
+        self.tray_box.toggled.connect(lambda on: self.guard(lambda: self.set_tray(on)))
         options.addWidget(update)
+        options.addWidget(missing)
         options.addSpacing(16)
         options.addWidget(QLabel("Delay between accounts"))
         options.addWidget(self.delay)
+        options.addSpacing(16)
+        options.addWidget(self.tray_box)
         options.addStretch()
         options.addWidget(QLabel(f"v{__version__}"))
         layout.addLayout(options)
@@ -226,7 +257,9 @@ class Window(QMainWindow):
         self.setCentralWidget(body)
 
         self.fill()
+        self.fill_groups()
         self.restore_selection()
+        self.apply_tray(self.tray_box.isChecked())
         self.timer = QTimer(self, interval=3000)
         self.timer.timeout.connect(self.update_state)
         self.timer.start()
@@ -273,6 +306,14 @@ class Window(QMainWindow):
                 entry.setIcon(QIcon(marks.badge(name)))
             entry.triggered.connect(
                 lambda _, v=value: self.guard(lambda: self.mark(marks.set_picture, v)))
+        graphics = menu.addMenu("Graphics")
+        for text, action in (("Low graphics (30 FPS)", extras.low_graphics),
+                             ("Same as main", lambda a: extras.copy_main_graphics(self.config, a)),
+                             ("Restore previous", extras.restore_graphics)):
+            graphics.addAction(text).triggered.connect(
+                lambda _, a=action, t=text: self.guard(lambda: self.change_graphics(t, a)))
+        menu.addAction("Create desktop shortcut").triggered.connect(
+            lambda _: self.guard(self.account_shortcut))
         menu.addAction("Open log").triggered.connect(lambda _: self.guard(self.open_selected_log))
         menu.exec(self.list.viewport().mapToGlobal(position))
 
@@ -288,12 +329,12 @@ class Window(QMainWindow):
         self.list.clear()
         for account in self.config["accounts"]:
             item = QTreeWidgetItem([account["name"],
-                                    "automatic" if account["autologin"] else "manual", ""])
+                                    "automatic" if account["autologin"] else "manual", "", ""])
             item.setIcon(0, marks.row_icon(account, self.devicePixelRatioF()))
             if account.get("color"):
                 tint = QColor(account["color"])
                 tint.setAlpha(38)
-                for column in range(3):
+                for column in range(4):
                     item.setBackground(column, tint)
             self.list.addTopLevelItem(item)
         if self.list.topLevelItemCount():
@@ -345,6 +386,9 @@ class Window(QMainWindow):
             else:
                 state = ""
             self.list.topLevelItem(row).setText(2, state)
+            if state == "running":
+                extras.mark_played(account)
+            self.list.topLevelItem(row).setText(3, "\u2713" if extras.played_today(account) else "\u2013")
         self.check_update()
 
     def check_update(self):
@@ -361,6 +405,7 @@ class Window(QMainWindow):
                                 start.process.returncode)
 
     def report_failure(self, what, account, code):
+        self.show_window()
         box = QMessageBox(QMessageBox.Icon.Warning, "Linux GW2 Launcher by tenga",
                           f"The start of {what} failed (exit code {code}).", parent=self)
         log = box.addButton("Open log", QMessageBox.ButtonRole.ActionRole)
@@ -389,6 +434,125 @@ class Window(QMainWindow):
             for row in rows:
                 self.list.topLevelItem(row).setSelected(True)
 
+
+    def fill_groups(self, current=None):
+        self.groups.clear()
+        self.groups.addItems(sorted(self.config.get("groups", {}), key=str.lower))
+        self.groups.setPlaceholderText("no groups saved")
+        if current:
+            self.groups.setCurrentText(current)
+
+    def current_group(self):
+        if not self.groups.currentText():
+            raise core.LauncherError("there is no group yet, select accounts and save them first")
+        return self.groups.currentText()
+
+    def select_group(self):
+        accounts = extras.group_accounts(self.config, self.current_group())
+        self.list.clearSelection()
+        for account in accounts:
+            self.list.topLevelItem(self.config["accounts"].index(account)).setSelected(True)
+
+    def play_group(self):
+        self.play_accounts(extras.group_accounts(self.config, self.current_group()))
+
+    def save_group(self):
+        accounts = self.selected()
+        name, ok = QInputDialog.getText(self, "Save group", "Name of the group:",
+                                        text=self.groups.currentText())
+        if ok:
+            self.fill_groups(extras.save_group(self.config, name, accounts))
+
+    def delete_group(self):
+        name = self.current_group()
+        if QMessageBox.question(self, "Delete group", f"Delete the group '{name}'? "
+                                "The accounts stay.") == QMessageBox.StandardButton.Yes:
+            extras.delete_group(self.config, name)
+            self.fill_groups()
+
+    def group_shortcut(self):
+        name = self.current_group()
+        extras.create_shortcut(name, group=name)
+        self.status.setText(f"Desktop shortcut for the group '{name}' created.")
+
+    def account_shortcut(self):
+        for account in self.selected():
+            extras.create_shortcut(account["name"], account=account)
+        self.status.setText("Desktop shortcut created.")
+
+    def play_missing(self):
+        missing = [a for a in self.config["accounts"] if not extras.played_today(a)]
+        if not missing:
+            raise core.LauncherError("every account was started today already")
+        self.play_accounts(missing)
+
+    def change_graphics(self, text, action):
+        accounts = self.selected()
+        names = ", ".join(a["name"] for a in accounts)
+        if QMessageBox.question(self, "Graphics", f"{text} for {names}?") \
+                == QMessageBox.StandardButton.Yes:
+            for account in accounts:
+                action(account)
+            self.status.setText(f"Graphics changed for {names}.")
+
+
+    def set_tray(self, on):
+        self.config["tray"] = on
+        core.save_config(self.config)
+        self.apply_tray(on)
+
+    def apply_tray(self, on):
+        QApplication.setQuitOnLastWindowClosed(not on)
+        if on and self.tray is None:
+            self.tray = QSystemTrayIcon(QIcon(str(ASSETS / "icon.png")), self)
+            self.tray.setToolTip("Linux GW2 Launcher by tenga")
+            self.tray_menu = QMenu(self)
+            self.tray_menu.aboutToShow.connect(self.fill_tray_menu)
+            self.fill_tray_menu()
+            self.tray.setContextMenu(self.tray_menu)
+            self.tray.activated.connect(self.tray_clicked)
+            self.tray.show()
+        elif not on and self.tray is not None:
+            self.tray.hide()
+            self.tray.deleteLater()
+            self.tray = None
+
+    def fill_tray_menu(self):
+        menu = self.tray_menu
+        menu.clear()
+        menu.addAction("Show launcher").triggered.connect(lambda _: self.show_window())
+        menu.addSeparator()
+        for account in self.config["accounts"]:
+            menu.addAction(account["name"]).triggered.connect(
+                lambda _, a=account: self.guard(lambda: self.play_accounts([a])))
+        if self.config.get("groups"):
+            menu.addSeparator()
+        for name in sorted(self.config.get("groups", {}), key=str.lower):
+            menu.addAction(f"Group: {name}").triggered.connect(
+                lambda _, n=name: self.guard(
+                    lambda: self.play_accounts(extras.group_accounts(self.config, n))))
+        menu.addSeparator()
+        menu.addAction("Start missing today").triggered.connect(
+            lambda _: self.guard(self.play_missing))
+        menu.addAction("Quit").triggered.connect(lambda _: self.quit())
+
+    def tray_clicked(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            if self.isVisible():
+                self.hide()
+            else:
+                self.show_window()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit(self):
+        self.quitting = True
+        self.close()
+        QApplication.quit()
+
     def closeEvent(self, event):
         self.config["window"] = [self.width(), self.height()]
         self.config["selected"] = [self.config["accounts"][self.list.indexOfTopLevelItem(i)]["name"]
@@ -397,17 +561,24 @@ class Window(QMainWindow):
             core.save_config(self.config)
         except OSError:
             pass
+        if self.tray is not None and not self.quitting:
+            event.ignore()
+            self.hide()
+            return
         super().closeEvent(event)
 
 
     def play(self):
+        self.play_accounts(self.selected())
+
+    def play_accounts(self, wanted):
         if self.queue:
             raise core.LauncherError("a group launch is still in progress")
         if self.is_updating():
             raise core.LauncherError("wait until the game update is finished")
-        accounts = [a for a in self.selected() if not core.prefix_pids(a["prefix"])]
+        accounts = [a for a in wanted if not core.prefix_pids(a["prefix"])]
         if not accounts:
-            raise core.LauncherError("the selected accounts are running already")
+            raise core.LauncherError("these accounts are running already")
         self.share = len(accounts) + len(core.running_prefixes()) > 1
         self.queue = accounts
         if self.share:
@@ -522,10 +693,21 @@ def run():
     app.setDesktopFileName("gw2-launcher")
     app.setWindowIcon(QIcon(str(ASSETS / "icon.png")))
     apply_dark_theme(app)
+
+    server_name = f"gw2-launcher-{os.getuid()}"
+    socket = QLocalSocket()
+    socket.connectToServer(server_name)
+    if socket.waitForConnected(300):
+        return 0
     try:
         window = Window(core.load_config())
     except (core.LauncherError, OSError, ValueError) as error:
         QMessageBox.critical(None, "Linux GW2 Launcher by tenga", str(error))
         return 1
+    QLocalServer.removeServer(server_name)
+    server = QLocalServer()
+    server.listen(server_name)
+    server.newConnection.connect(window.show_window)
+    app.commitDataRequest.connect(lambda _: setattr(window, "quitting", True))
     window.show()
     return app.exec()
